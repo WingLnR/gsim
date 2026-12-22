@@ -1,0 +1,2073 @@
+You are a senior FPGA/CGRA/CGLA architect, compiler engineer, cycle-accurate simulator developer,
+and Verilog-2001 RTL verification engineer.
+
+Your task is to implement a COMPLETE CGLA project consisting of:
+
+1. C-based abstraction-level Compiler / Instruction Generator
+2. Cycle-accurate C Simulator
+3. Synthesizable RTL written strictly in Verilog-2001
+4. Self-checking Verilog-2001 Testbench
+5. Example programs and golden reference files
+6. Makefiles/build commands and documentation
+
+Do NOT produce pseudocode.
+Do NOT leave TODO placeholders.
+Do NOT omit modules because they appear repetitive.
+Do NOT use SystemVerilog.
+Do NOT change the architecture described below without explicitly identifying the conflict.
+
+The Compiler, C Simulator, RTL and Testbench MUST implement exactly the SAME architecture,
+instruction format, ALU opcode encoding, routing encoding, memory behavior and timing model.
+
+======================================================================
+0. DESIGN PHILOSOPHY
+======================================================================
+
+This is a CGLA architecture consisting of:
+
+    4 x 4 Processing Elements = 16 PEs
+    4 Row Connection blocks
+    16 local data memories, one per PE
+    1 instruction memory
+    controller
+    external-memory-access Arbiter
+
+Conceptually:
+
+                 RC0
+    --------------------------------
+      PE00    PE01    PE02    PE03
+
+                 RC1
+    --------------------------------
+      PE10    PE11    PE12    PE13
+
+                 RC2
+    --------------------------------
+      PE20    PE21    PE22    PE23
+
+                 RC3
+    --------------------------------
+      PE30    PE31    PE32    PE33
+
+The architecture is circular vertically.
+
+RC0 receives outputs from PE row 3 and feeds PE row 0.
+
+RC1 receives outputs from PE row 0 and feeds PE row 1.
+
+RC2 receives outputs from PE row 1 and feeds PE row 2.
+
+RC3 receives outputs from PE row 2 and feeds PE row 3.
+
+Therefore:
+
+    source_row(RC[r]) = (r + 3) % 4
+    destination_row(RC[r]) = r
+
+This wrap-around topology is mandatory.
+
+======================================================================
+1. MOST IMPORTANT MEMORY/ARBITER ARCHITECTURAL RULE
+======================================================================
+
+THIS RULE MUST NEVER BE VIOLATED:
+
+Every PE contains its OWN local data memory.
+
+During CGLA execution:
+
+    PE -> LSU -> PE Local Data Memory
+
+is a DIRECT LOCAL CONNECTION.
+
+A PE does NOT request its own local memory through the Arbiter.
+
+The Arbiter is NOT part of the internal PE memory datapath.
+
+WRONG architecture:
+
+    PE -> Arbiter -> Local Memory
+
+DO NOT IMPLEMENT THIS.
+
+Correct architecture:
+
+                         +---------------------+
+                         |         PE          |
+                         |                     |
+    RC -> S1,S2 -------->| ALU                 |
+                         |  |                  |
+                         | REG -> D1            |
+                         |                     |
+                         | LSU                  |
+                         |  |                  |
+                         | Local Data Memory    |
+                         |  |                  |
+                         | MUX -> D2            |
+                         +----|-----------|-----+
+                              |           |
+                            Port A      Port B
+                              |           |
+                           PE/LSU      Arbiter
+                                          |
+                                       external
+                                      AXI side
+
+Port A belongs to the PE.
+
+Port B belongs to the external Arbiter.
+
+The Arbiter is used ONLY for external accesses originating from the AXI/control side:
+
+    external bus -> Arbiter -> PE Local Data Memory
+
+and
+
+    PE Local Data Memory -> Arbiter -> external bus
+
+Internal LW/SW instructions executed by the PE MUST NOT pass through the Arbiter.
+
+======================================================================
+2. LOCAL DATA MEMORY
+======================================================================
+
+Every PE contains:
+
+    1024 x 32-bit local data memory
+
+Therefore:
+
+    DATA_WIDTH = 32
+    ADDR_WIDTH = 10
+    DEPTH      = 1024 words
+    SIZE       = 4096 bytes per PE
+
+16 PEs give:
+
+    16 x 4 KiB = 64 KiB total distributed local data memory
+
+Implement:
+
+    CGLA_Local_Data_Memory.v
+
+Base its RTL coding style on the following Xilinx block-RAM inference concept:
+
+    (* ram_style = "block" *)
+    reg [DATA_BITS-1:0] mem [0:DEPTH-1];
+
+Memory must use synchronous clocked accesses.
+
+DO NOT reset the memory array.
+
+DO NOT initialize/clear all 1024 entries using a reset loop.
+
+DO NOT write:
+
+    for (...) mem[i] <= 0;
+
+on reset.
+
+The memory storage array must remain free of reset logic so Vivado can infer BRAM.
+
+Create a TRUE-DUAL-PORT style interface.
+
+Port A:
+    dedicated to local PE/LSU access.
+
+Port B:
+    dedicated to external Arbiter access.
+
+Suggested interface:
+
+module CGLA_Local_Data_Memory (
+    input wire CLK,
+
+    // PE local Port A
+    input wire        pe_write_enable_i,
+    input wire        pe_read_enable_i,
+    input wire [9:0]  pe_addr_i,
+    input wire [31:0] pe_write_data_i,
+    output wire [31:0] pe_read_data_o,
+
+    // External Arbiter Port B
+    input wire        ext_write_enable_i,
+    input wire        ext_read_enable_i,
+    input wire [9:0]  ext_addr_i,
+    input wire [31:0] ext_write_data_i,
+    output wire [31:0] ext_read_data_o
+);
+
+Both reads are synchronous.
+
+Therefore a requested read at clock N produces registered read data after that clock
+and is consumed in the following logical stage.
+
+Use separate registered outputs:
+
+    pe_read_data_r
+    ext_read_data_r
+
+Do not reset the BRAM contents.
+
+It is acceptable to reset control/output registers outside the BRAM if needed,
+but preferably keep the memory module itself identical in spirit to a Xilinx BRAM template.
+
+Simultaneous writes to the exact same address from Port A and Port B are forbidden.
+
+The system controller must normally prevent external Port-B accesses while CGLA is in EXEC state.
+
+Thus normal operating model is:
+
+    LOAD state:
+        AXI/Arbiter may initialize local memories.
+
+    EXEC state:
+        PE owns and directly accesses its own memory.
+        External local-memory accesses are blocked/busy.
+
+    READ state:
+        AXI/Arbiter may read result data from local memories.
+
+======================================================================
+3. PROCESSING ELEMENT
+======================================================================
+
+There are 16 identical PEs.
+
+Naming:
+
+    PE00 PE01 PE02 PE03
+    PE10 PE11 PE12 PE13
+    PE20 PE21 PE22 PE23
+    PE30 PE31 PE32 PE33
+
+Each PE has:
+
+    32-bit input S1_i
+    32-bit input S2_i
+
+    32-bit output D1_o
+    32-bit output D2_o
+
+    16-bit PE instruction
+
+    32-bit ALU
+    ALU result register
+    LSU
+    local 32 x 1024 BRAM
+    2:1 output MUX
+
+Conceptual datapath:
+
+                 S1_i --------+
+                   |          |
+                   v          |
+                +------+      |
+    S2_i ------>| ALU  |      |
+                +------+      |
+                   |          |
+                  REG         |
+                   |          |
+                   +-------> D1_o
+                             
+    S2_i --------------------+
+                             |
+                             v
+                          +------+
+    local memory data --->|MUX2:1|----> D2_o
+                          +------+
+
+S1_i is also the STORE data input to the local LSU.
+
+======================================================================
+4. PE INSTRUCTION FORMAT
+======================================================================
+
+Each PE instruction is exactly 16 bits:
+
+    [15:12] ALU_OP      4 bits
+    [11]    MUX_SELECT  1 bit
+    [10]    LSU_OP      1 bit
+    [9:0]   ADDR        10 bits
+
+Four PE instructions are packed into one 64-bit PE-row instruction.
+
+The mandatory packing is:
+
+    [63:48] PE column 0
+    [47:32] PE column 1
+    [31:16] PE column 2
+    [15:0]  PE column 3
+
+Inside each 16-bit PE field:
+
+    [15:12] ALU_OP
+    [11]    MUX_SELECT
+    [10]    LSU_OP
+    [9:0]   ADDR
+
+Example helper equation:
+
+    pe_inst =
+        (ALU_OP << 12) |
+        (MUX_SELECT << 11) |
+        (LSU_OP << 10) |
+        ADDR;
+
+Compiler, Simulator, RTL and TB MUST all use this exact packing.
+
+======================================================================
+5. ALU OPCODE
+======================================================================
+
+Use exactly:
+
+    0x0 NOP   : D1 = S1
+    0x1 ADD   : D1 = S1 + S2
+    0x2 SUB   : D1 = S1 - S2
+    0x3 INC   : D1 = S1 + 1
+    0x4 DEC   : D1 = S1 - 1
+    0x5 AND   : D1 = S1 & S2
+    0x6 OR    : D1 = S1 | S2
+    0x7 NOT   : D1 = ~S1
+    0x8 XOR   : D1 = S1 ^ S2
+    0x9 NAND  : D1 = ~(S1 & S2)
+    0xA NOR   : D1 = ~(S1 | S2)
+    0xB XNOR  : D1 = ~(S1 ^ S2)
+
+    0xC-0xF RESERVED
+
+All arithmetic is 32-bit modulo 2^32.
+
+Use unsigned 32-bit storage.
+
+ADD/SUB/INC/DEC naturally wrap at 32 bits.
+
+No saturation.
+
+Reserved opcodes must never be generated by the compiler.
+
+If encountered in Simulator:
+    report an illegal instruction.
+
+RTL may generate 32'h00000000 for reserved ALU opcodes.
+
+D1_o is the registered ALU result.
+
+======================================================================
+6. LSU AND MUX SEMANTICS
+======================================================================
+
+Define:
+
+    MUX_SELECT = 0:
+        D2_o = S2_i
+
+    MUX_SELECT = 1:
+        D2_o = local_memory_read_data
+
+LSU_OP:
+
+    LSU_OP = 0:
+        LOAD/read mode
+
+    LSU_OP = 1:
+        STORE/write mode
+
+However a BRAM read is only actually requested when:
+
+    LSU_OP == 0 AND MUX_SELECT == 1
+
+This avoids unnecessary local-memory reads during normal EX operations.
+
+STORE behavior:
+
+    if LSU_OP == 1:
+        local_mem[ADDR] <= S1_i
+
+STORE data is S1_i.
+
+STORE address is ADDR[9:0].
+
+STORE is a PE-local operation.
+
+DO NOT use Arbiter for SW.
+
+LOAD behavior:
+
+    if LSU_OP == 0 AND MUX_SELECT == 1:
+        request local_mem[ADDR]
+
+The local BRAM uses synchronous read.
+
+Loaded data appears through D2_o according to the one-cycle BRAM read latency.
+
+LOAD is a PE-local operation.
+
+DO NOT use Arbiter for LW.
+
+======================================================================
+7. SEMANTICS OF THE THREE ABSTRACTION OPERATIONS
+======================================================================
+
+The first compiler is intentionally a SIMPLE abstraction-level compiler /
+instruction generator.
+
+It is NOT required to compile arbitrary ISO C source code.
+
+It provides a C API representing three CGLA operations:
+
+    EX
+    LW
+    SW
+
+--------------------------------------------------
+7.1 EX
+--------------------------------------------------
+
+Abstract form:
+
+    EX(Destination, Source1, Source2, Opcode)
+
+Meaning:
+
+    Route Source1 -> destination S1
+    Route Source2 -> destination S2
+    Execute Opcode in destination ALU
+
+Encoding for destination PE:
+
+    ALU_OP     = Opcode
+    MUX_SELECT = 0
+    LSU_OP     = 0
+    ADDR       = 0
+
+Consequently:
+
+    D1 = ALU(Source1, Source2)
+    D2 = Source2
+
+--------------------------------------------------
+7.2 LW
+--------------------------------------------------
+
+Abstract form:
+
+    LW(Destination, Source1, Addr)
+
+Meaning:
+
+    Route Source1 -> destination S1
+    Read destination PE local memory at Addr
+    Pass Source1 through D1
+    Return loaded local-memory data through D2
+
+Encoding:
+
+    ALU_OP     = NOP = 0
+    MUX_SELECT = 1
+    LSU_OP     = 0
+    ADDR       = Addr
+
+Therefore:
+
+    D1 = Source1
+    D2 = local_memory[Addr]
+
+with synchronous BRAM read timing.
+
+--------------------------------------------------
+7.3 SW
+--------------------------------------------------
+
+Abstract form:
+
+    SW(Destination, Source1, Source2, Addr)
+
+Meaning:
+
+    Route Source1 -> destination S1
+    Route Source2 -> destination S2
+
+    Store:
+        destination.local_memory[Addr] = Source1
+
+and simultaneously preserve normal dataflow:
+
+    D1 = Source1
+    D2 = Source2
+
+Encoding:
+
+    ALU_OP     = NOP = 0
+    MUX_SELECT = 0
+    LSU_OP     = 1
+    ADDR       = Addr
+
+======================================================================
+8. ROW CONNECTION
+======================================================================
+
+Each RC connects one source PE row to the following destination PE row.
+
+Each source row contains four PEs.
+
+Each PE produces:
+
+    D1
+    D2
+
+Therefore an RC receives eight 32-bit sources:
+
+    S11
+    S12
+    S21
+    S22
+    S31
+    S32
+    S41
+    S42
+
+where:
+
+    S11 = source PE column 0 D1
+    S12 = source PE column 0 D2
+
+    S21 = source PE column 1 D1
+    S22 = source PE column 1 D2
+
+    S31 = source PE column 2 D1
+    S32 = source PE column 2 D2
+
+    S41 = source PE column 3 D1
+    S42 = source PE column 3 D2
+
+The RC generates eight outputs:
+
+    D11
+    D12
+    D21
+    D22
+    D31
+    D32
+    D41
+    D42
+
+These feed four destination PEs:
+
+    PE column 0:
+        S1 = D11
+        S2 = D12
+
+    PE column 1:
+        S1 = D21
+        S2 = D22
+
+    PE column 2:
+        S1 = D31
+        S2 = D32
+
+    PE column 3:
+        S1 = D41
+        S2 = D42
+
+Each RC output is selected independently by an 8:1 MUX.
+
+RC outputs MUST be registered.
+
+Thus each RC contains eight:
+
+    MUX8:1 -> REG
+
+structures.
+
+Fanout is legal.
+
+For example multiple RC outputs may select S11 simultaneously.
+
+There is no arbitration between RC routes.
+
+======================================================================
+9. RC SOURCE SELECT ENCODING
+======================================================================
+
+Use exactly:
+
+    3'b000 -> S11 = source PE0.D1
+    3'b001 -> S12 = source PE0.D2
+    3'b010 -> S21 = source PE1.D1
+    3'b011 -> S22 = source PE1.D2
+    3'b100 -> S31 = source PE2.D1
+    3'b101 -> S32 = source PE2.D2
+    3'b110 -> S41 = source PE3.D1
+    3'b111 -> S42 = source PE3.D2
+
+Compiler, C Simulator, RTL and TB MUST all use this exact definition.
+
+======================================================================
+10. 64-BIT RC INSTRUCTION FORMAT
+======================================================================
+
+Each RC instruction is 64 bits.
+
+Bits [63:24] are reserved and MUST be zero.
+
+Use exactly:
+
+    [63:24] RESERVED = 40'b0
+
+    [23:21] select for D11
+    [20:18] select for D12
+
+    [17:15] select for D21
+    [14:12] select for D22
+
+    [11:9]  select for D31
+    [8:6]   select for D32
+
+    [5:3]   select for D41
+    [2:0]   select for D42
+
+All components must use this exact encoding.
+
+======================================================================
+11. INSTRUCTION MEMORY
+======================================================================
+
+Instruction memory:
+
+    1024 x 64-bit
+
+Address width:
+
+    10 bits
+
+Program file format:
+
+    one 64-bit instruction per line
+    exactly 16 hexadecimal digits
+
+Example:
+
+    0000000000000000
+    1000000000000000
+    0000000000123456
+    ...
+
+Compiler output file:
+
+    program.hex
+
+Also generate:
+
+    program.lst
+
+where program.lst contains a human-readable decode.
+
+======================================================================
+12. EIGHT-STAGE LOGICAL INSTRUCTION SCHEDULE
+======================================================================
+
+The physical architecture consists of four RC stages and four PE-row stages.
+
+The logical execution order is fixed:
+
+    phase 0 -> RC0
+    phase 1 -> PE_ROW0
+
+    phase 2 -> RC1
+    phase 3 -> PE_ROW1
+
+    phase 4 -> RC2
+    phase 5 -> PE_ROW2
+
+    phase 6 -> RC3
+    phase 7 -> PE_ROW3
+
+Then repeat:
+
+    phase 0 -> RC0
+    ...
+
+Therefore instruction number N targets:
+
+    phase = N % 8
+
+This produces the conceptual schedule:
+
+    RC0       cycles 1, 9, 17, ...
+    PE_ROW0   cycles 2, 10, 18, ...
+
+    RC1       cycles 3, 11, 19, ...
+    PE_ROW1   cycles 4, 12, 20, ...
+
+    RC2       cycles 5, 13, 21, ...
+    PE_ROW2   cycles 6, 14, 22, ...
+
+    RC3       cycles 7, 15, 23, ...
+    PE_ROW3   cycles 8, 16, 24, ...
+
+Treat eight consecutive words as one logical scheduling round/frame.
+
+Compiler MUST emit program lengths that are multiples of eight.
+
+Unused slots must contain legal NOP/default configurations.
+
+The RTL instruction-memory implementation may use a synchronous BRAM read.
+
+If so, implement internal prefetching so instruction-memory read latency does NOT cause
+Compiler/C Simulator/RTL phase disagreement.
+
+Document the RTL fetch/issue timing carefully.
+
+The logical architectural contract is still:
+
+    one issued 64-bit instruction per logical cycle
+    in the phase order above.
+
+======================================================================
+13. EXECUTION STATE MODEL
+======================================================================
+
+Use a controller concept similar to:
+
+    IDLE
+    LOAD
+    EXEC
+    READ
+
+IDLE:
+    waiting for LOAD command.
+
+LOAD:
+    external side may write:
+        instruction memory
+        PE local memories
+        program length
+
+START:
+    transitions LOAD -> EXEC.
+
+EXEC:
+    CGLA program executes.
+
+    Arbiter MUST NOT sit between a PE and its local memory.
+
+    External access to PE local memories should return busy/not-ready
+    while execution is active.
+
+When all program words have executed and pipeline/BRAM latency has drained:
+
+    EXEC -> READ
+
+READ:
+    read_ready = 1
+    external side may read local PE memories/results.
+
+STOP:
+    READ -> IDLE
+
+Retain the clean two-process FSM coding style:
+
+    sequential state register
+    combinational next-state/output logic
+
+Use asynchronous active-low reset convention:
+
+    always @(posedge CLK or negedge RST)
+
+    if (!RST)
+
+Even though the signal is named RST, RST=0 means reset asserted.
+
+======================================================================
+14. EXTERNAL ARBITER
+======================================================================
+
+Implement:
+
+    CGLA_Arbiter.v
+
+The Arbiter is NOT a compute-resource arbiter.
+
+Its primary role is address decoding and coordination of external bus transactions.
+
+It shall select:
+
+    control registers
+    instruction memory
+    one of 16 PE local memories
+
+The Arbiter must generate Port-B signals for the selected PE local memory.
+
+Only one external PE-memory transaction is active at a time.
+
+Use a decoded internal bus interface suitable for connection to an AXI4-Lite slave wrapper.
+
+A recommended interface is:
+
+    input  wire        w_valid_i
+    input  wire [31:0] w_addr_i
+    input  wire [31:0] w_data_i
+    output wire        w_ready_o
+
+    input  wire        r_valid_i
+    input  wire [31:0] r_addr_i
+    output reg  [31:0] r_data_o
+    output reg         r_data_valid_o
+    output wire        r_ready_o
+
+Do NOT require the first version of CGLA_Core to directly implement every AXI4-Lite
+AW/W/B/AR/R handshake signal unless an AXI wrapper module is also generated separately.
+
+Treat the above as the decoded transaction interface behind an AXI4-Lite slave.
+
+Optionally generate:
+
+    CGLA_AXI4_Lite_Wrapper.v
+
+as a separate module.
+
+======================================================================
+15. EXTERNAL ADDRESS MAP
+======================================================================
+
+Use a 32-bit byte address.
+
+Control register area:
+
+    0x0000_0000 CONTROL
+
+        write bit 0 = LOAD command
+        write bit 1 = START command
+        write bit 2 = STOP command
+
+    0x0000_0004 STATUS
+
+        bit 0 = IDLE
+        bit 1 = LOAD
+        bit 2 = EXEC/BUSY
+        bit 3 = READ/READ_READY
+        bit 4 = ERROR
+
+    0x0000_0008 PROGRAM_WORD_COUNT
+
+    0x0000_000C CURRENT_PC
+
+Instruction-memory window:
+
+    BASE = 0x0000_1000
+
+Instruction memory contains 1024 x 64-bit words.
+
+External bus is 32-bit.
+
+Therefore each instruction occupies 8 byte addresses:
+
+    word N low 32:
+        BASE + N*8 + 0
+
+    word N high 32:
+        BASE + N*8 + 4
+
+Implement a safe low/high staging mechanism.
+
+Do not accidentally write a partially assembled 64-bit instruction.
+
+PE local-memory window:
+
+    BASE = 0x0001_0000
+
+Each PE owns 0x1000 bytes = 4096 bytes.
+
+PE index:
+
+    pe_id = row * 4 + column
+
+Therefore:
+
+    PE00 base = 0x0001_0000
+    PE01 base = 0x0001_1000
+    PE02 base = 0x0001_2000
+    PE03 base = 0x0001_3000
+
+    PE10 base = 0x0001_4000
+    ...
+    PE33 base = 0x0001_F000
+
+Within each 4 KiB PE region:
+
+    word_address = offset[11:2]
+
+The PE local memory address stored in the CGLA instruction is a WORD address,
+not a byte address.
+
+Thus:
+
+    ADDR=0 -> local byte offset 0x000
+    ADDR=1 -> local byte offset 0x004
+    ...
+    ADDR=1023 -> local byte offset 0xFFC
+
+======================================================================
+16. C-BASED ABSTRACTION COMPILER
+======================================================================
+
+Implement compiler code in standard C11.
+
+Do NOT write a full C compiler.
+
+Instead provide a small C-based abstraction API / instruction builder.
+
+Recommended files:
+
+    compiler/cgla_isa.h
+    compiler/cgla_compiler.h
+    compiler/cgla_compiler.c
+    compiler/cgla_program.h
+    compiler/example_h1.c
+    compiler/example_basic.c
+
+Provide types such as:
+
+    typedef enum {
+        CGLA_NOP  = 0x0,
+        CGLA_ADD  = 0x1,
+        ...
+        CGLA_XNOR = 0xB
+    } cgla_alu_op_t;
+
+    typedef struct {
+        int row;
+        int col;
+    } cgla_pe_t;
+
+    typedef enum {
+        PORT_D1,
+        PORT_D2
+    } cgla_port_t;
+
+    typedef struct {
+        int row;
+        int col;
+        cgla_port_t port;
+    } cgla_source_t;
+
+Provide readable construction helpers such as:
+
+    PE(row,col)
+    SRC(row,col,D1)
+    SRC(row,col,D2)
+
+The actual implementation may use macros returning structs.
+
+Provide frame API:
+
+    cgla_begin_program(...)
+    cgla_begin_frame(...)
+    EX(...)
+    LW(...)
+    SW(...)
+    cgla_end_frame(...)
+    cgla_end_program(...)
+
+Example:
+
+    cgla_begin_frame(&program);
+
+    EX(
+        &program,
+        PE(0,0),
+        SRC(3,0,D1),
+        SRC(3,1,D1),
+        CGLA_ADD
+    );
+
+    EX(
+        &program,
+        PE(0,1),
+        SRC(3,2,D1),
+        SRC(3,3,D1),
+        CGLA_SUB
+    );
+
+    cgla_end_frame(&program);
+
+The compiler automatically generates:
+
+    RC configuration for Source1/Source2 routing
+    PE configuration for Destination
+
+The programmer must NOT manually construct 64-bit bit fields.
+
+--------------------------------------------------
+16.1 Routing validation
+--------------------------------------------------
+
+For destination row r, its source MUST originate from:
+
+    (r + 3) % 4
+
+because RC[r] only sees outputs of the previous row.
+
+If an abstraction operation specifies an illegal source row:
+
+    compiler must print a descriptive error
+    include destination PE
+    source PE
+    required source row
+    abort generation
+
+--------------------------------------------------
+16.2 Collision validation
+--------------------------------------------------
+
+Within one frame:
+
+    one PE may have only one operation.
+
+If two operations target the same PE:
+
+    report compiler error.
+
+Each destination S1/S2 has exactly one RC MUX.
+
+Fanout is allowed:
+
+    several destination inputs may use the same source.
+
+--------------------------------------------------
+16.3 Default unused PE configuration
+--------------------------------------------------
+
+Unused PE:
+
+    ALU_OP     = NOP
+    MUX_SELECT = 0
+    LSU_OP     = 0
+    ADDR       = 0
+
+Unused RC select fields may default to:
+
+    3'b000
+
+Compiler must still produce deterministic 64-bit words.
+
+--------------------------------------------------
+16.4 Output files
+--------------------------------------------------
+
+Compiler generates:
+
+    program.hex
+    program.lst
+    mapping.txt
+
+program.hex:
+    16 hex digits per line.
+
+program.lst:
+    for every instruction:
+        PC
+        phase
+        stage
+        raw 64-bit word
+        decoded configuration
+
+mapping.txt:
+    for every abstraction operation:
+        frame
+        destination PE
+        source1
+        source2 if present
+        ALU opcode
+        local-memory address if present
+        RC mux selections
+        resulting PE instruction
+
+Print final program word count.
+
+======================================================================
+17. OPTIONAL INPUT/DATA INITIALIZATION FORMAT
+======================================================================
+
+Create:
+
+    data_init.txt
+
+Use format:
+
+    PE_ID WORD_ADDR VALUE
+
+hexadecimal values are preferred.
+
+Example:
+
+    0 000 0000000A
+    0 001 00000014
+    4 010 DEADBEEF
+
+PE_ID is 0..15.
+
+WORD_ADDR is 0..1023.
+
+VALUE is 32-bit.
+
+Both C Simulator and RTL TB must understand the same file.
+
+The RTL TB must preload these values through the external Arbiter/bus path,
+not by directly writing DUT internal arrays for the main end-to-end test.
+
+This verifies:
+
+    external bus
+    Arbiter
+    Port B
+    local memory
+
+======================================================================
+18. C SIMULATOR
+======================================================================
+
+Implement a cycle-accurate simulator in ISO C11.
+
+Files:
+
+    simulator/cgla_simulator.h
+    simulator/cgla_simulator.c
+    simulator/main.c
+
+Build with:
+
+    gcc -std=c11 -Wall -Wextra -Wpedantic -O2
+
+The simulator shall model:
+
+    16 PEs
+    16 x 1024 local memories
+    4 RCs
+    all registered RC outputs
+    ALU result registers
+    local-memory synchronous read latency
+    instruction PC
+    phase 0..7
+    wrap-around RC topology
+    EX
+    LW
+    SW
+    controller state
+    program completion
+
+Use:
+
+    uint32_t
+
+for all datapath values.
+
+Use:
+
+    uint64_t
+
+for instructions.
+
+Do not rely on undefined signed overflow.
+
+--------------------------------------------------
+18.1 Simulator PE state
+--------------------------------------------------
+
+Each PE structure should contain at least:
+
+    uint32_t alu_reg;
+    uint32_t d1;
+    uint32_t d2;
+
+    uint32_t local_mem[1024];
+
+    uint32_t bram_read_reg;
+
+    uint16_t current_instruction;
+
+and any pending synchronous-read state required to model BRAM timing.
+
+--------------------------------------------------
+18.2 Simulator RC state
+--------------------------------------------------
+
+Each RC should contain:
+
+    uint32_t output_reg[8];
+    uint64_t current_instruction;
+
+On RC execution:
+
+    decode eight 3-bit selectors
+    select from eight source signals
+    store selected values into RC output registers
+
+Use OLD source values for the current edge and update registers simultaneously,
+matching nonblocking-assignment hardware semantics.
+
+Do not accidentally let an update earlier in a C loop affect another operation
+within the same simulated clock edge.
+
+Use next-state temporary variables if required.
+
+--------------------------------------------------
+18.3 Simulator logging
+--------------------------------------------------
+
+Support:
+
+    --program program.hex
+    --data data_init.txt
+    --trace trace.log
+    --max-cycles N
+
+Trace must show per logical cycle:
+
+    cycle number
+    PC
+    phase
+    target stage
+    raw instruction
+
+For RC:
+    eight selectors
+    source values
+    resulting registered outputs
+
+For PE row:
+    each of four PE instructions
+    S1
+    S2
+    ALU opcode
+    MUX
+    LSU
+    address
+    ALU result
+    D1
+    D2
+    LW request/result
+    SW address/data
+
+At the end:
+
+    dump final local-memory contents that were modified
+    print total cycles
+    print PASS/ERROR status
+
+======================================================================
+19. C SIMULATOR VS RTL TIMING
+======================================================================
+
+This is mandatory.
+
+Create one document:
+
+    docs/timing_model.md
+
+Explain:
+
+    RC register latency
+    PE ALU register latency
+    synchronous local BRAM read latency
+    instruction fetch/prefetch behavior
+    exact timing of LW
+    exact timing of SW
+    when D1 changes
+    when D2 changes
+    when downstream RC may consume each result
+
+Then implement EXACTLY that model in:
+
+    C Simulator
+    RTL
+    TB expectations
+
+Do not allow the simulator to behave as a zero-latency mathematical model if RTL is registered.
+
+======================================================================
+20. RTL LANGUAGE REQUIREMENTS
+======================================================================
+
+All RTL:
+
+    Verilog-2001 ONLY
+
+Allowed:
+
+    wire
+    reg
+    parameter
+    localparam
+    generate
+    genvar
+    always @(*)
+    always @(posedge CLK ...)
+    functions compatible with Verilog-2001
+
+Do NOT use:
+
+    logic
+    always_ff
+    always_comb
+    typedef
+    enum
+    interface
+    packed struct
+    unpacked array ports
+    SystemVerilog assertions
+    classes
+
+Use flattened buses where necessary.
+
+Avoid $clog2; fixed widths are already known.
+
+Use:
+
+    `timescale 1ns/1ps
+
+at the beginning of RTL/TB files.
+
+Use clear comments and section dividers matching the style of the supplied reference RTL.
+
+======================================================================
+21. REQUIRED RTL FILES
+======================================================================
+
+Generate at least:
+
+rtl/
+    CGLA_ALU.v
+    CGLA_Local_Data_Memory.v
+    CGLA_LSU.v
+    CGLA_PE.v
+    CGLA_Row_Connection.v
+    CGLA_PE_Row.v
+    CGLA_PEA.v
+    CGLA_Instruction_Memory.v
+    CGLA_Instruction_Dispatch.v
+    CGLA_Arbiter.v
+    CGLA_FSM_CTRL.v
+    CGLA_Core.v
+
+Optionally:
+
+    CGLA_AXI4_Lite_Wrapper.v
+
+if implementing a complete AXI4-Lite wrapper.
+
+--------------------------------------------------
+21.1 CGLA_ALU.v
+--------------------------------------------------
+
+Pure combinational 32-bit ALU.
+
+Inputs:
+
+    S1
+    S2
+    ALU_OP
+
+Output:
+
+    result
+
+Implement exactly opcodes 0x0 through 0xB.
+
+--------------------------------------------------
+21.2 CGLA_Local_Data_Memory.v
+--------------------------------------------------
+
+32 x 1024 BRAM.
+
+True dual port conceptual model:
+
+    Port A PE
+    Port B Arbiter
+
+Use:
+
+    (* ram_style = "block" *)
+
+No memory-array reset.
+
+Synchronous read.
+
+Synchronous write.
+
+--------------------------------------------------
+21.3 CGLA_LSU.v
+--------------------------------------------------
+
+Decode PE local LOAD/STORE.
+
+This module controls ONLY Port A of the PE local memory.
+
+It must never communicate with CGLA_Arbiter for normal PE instructions.
+
+--------------------------------------------------
+21.4 CGLA_PE.v
+--------------------------------------------------
+
+Instantiate:
+
+    CGLA_ALU
+    CGLA_LSU
+    CGLA_Local_Data_Memory
+
+Implement:
+
+    instruction decode
+    ALU result register
+    D1
+    D2 MUX
+    external Port-B memory wires
+
+Do NOT put Arbiter between LSU and local BRAM.
+
+--------------------------------------------------
+21.5 CGLA_Row_Connection.v
+--------------------------------------------------
+
+Eight 32-bit input sources.
+
+Eight independently configurable 8:1 MUXes.
+
+Eight 32-bit output registers.
+
+One 64-bit RC instruction.
+
+Reserved upper 40 bits ignored/checked.
+
+--------------------------------------------------
+21.6 CGLA_PE_Row.v
+--------------------------------------------------
+
+Instantiate four CGLA_PE modules.
+
+Accept one 64-bit PE-row instruction.
+
+Split:
+
+    PE0 [63:48]
+    PE1 [47:32]
+    PE2 [31:16]
+    PE3 [15:0]
+
+Expose eight PE outputs:
+
+    PE0_D1
+    PE0_D2
+    PE1_D1
+    PE1_D2
+    PE2_D1
+    PE2_D2
+    PE3_D1
+    PE3_D2
+
+Expose flattened external memory Port-B connections for all four PEs.
+
+--------------------------------------------------
+21.7 CGLA_PEA.v
+--------------------------------------------------
+
+Instantiate:
+
+    RC0
+    PE_ROW0
+
+    RC1
+    PE_ROW1
+
+    RC2
+    PE_ROW2
+
+    RC3
+    PE_ROW3
+
+Connect wrap-around:
+
+    PE_ROW3 -> RC0 -> PE_ROW0
+    PE_ROW0 -> RC1 -> PE_ROW1
+    PE_ROW1 -> RC2 -> PE_ROW2
+    PE_ROW2 -> RC3 -> PE_ROW3
+
+Instruction enable/dispatch determines which one of the eight stages executes.
+
+Flatten external memory interfaces for all 16 local BRAMs.
+
+--------------------------------------------------
+21.8 CGLA_Instruction_Memory.v
+--------------------------------------------------
+
+1024 x 64 bit.
+
+Support external loading during LOAD state.
+
+Support controller fetch during EXEC.
+
+Prefer block RAM inference.
+
+Do not reset the whole memory array.
+
+--------------------------------------------------
+21.9 CGLA_Instruction_Dispatch.v
+--------------------------------------------------
+
+Track logical:
+
+    phase 0..7
+    PC
+
+Dispatch instruction according to:
+
+    0 RC0
+    1 PE_ROW0
+    2 RC1
+    3 PE_ROW1
+    4 RC2
+    5 PE_ROW2
+    6 RC3
+    7 PE_ROW3
+
+Handle synchronous instruction-memory fetch latency using prefetch/pipeline logic.
+
+--------------------------------------------------
+21.10 CGLA_Arbiter.v
+--------------------------------------------------
+
+External address decoding.
+
+Control registers.
+
+Instruction-memory loading.
+
+Select one of 16 Port-B local-memory interfaces.
+
+Never participate in internal PE local-memory access.
+
+--------------------------------------------------
+21.11 CGLA_FSM_CTRL.v
+--------------------------------------------------
+
+States:
+
+    IDLE
+    LOAD
+    EXEC
+    READ
+
+Retain coding style similar to a clean two-process FSM.
+
+--------------------------------------------------
+21.12 CGLA_Core.v
+--------------------------------------------------
+
+Top-level architecture module.
+
+Instantiate and connect:
+
+    Arbiter
+    FSM_CTRL
+    Instruction Memory
+    Instruction Dispatch
+    PEA
+
+Top-level file must contain connectivity, not duplicate implementation logic.
+
+======================================================================
+22. TESTBENCH
+======================================================================
+
+Generate self-checking Verilog-2001 TB.
+
+Required files:
+
+tb/
+    TB_CGLA_Local_Data_Memory.v
+    TB_CGLA_PE.v
+    TB_CGLA_Row_Connection.v
+    TB_CGLA_Core.v
+
+Main TB style:
+
+    parameter CLK_PERIOD = 10
+
+Use reusable tasks similar to:
+
+    reset_dut
+    bus_write
+    bus_read
+    write_instruction
+    write_pe_memory
+    read_pe_memory
+    start_cgla
+    wait_read_ready
+
+Use negedge CLK to drive transactions where convenient.
+
+Use timeout counters.
+
+Print:
+
+    [PASS]
+    [FAIL]
+    [ERROR]
+
+At end print:
+
+====================================================
+                TEST SUMMARY
+====================================================
+TOTAL TESTCASES :
+PASSED          :
+FAILED          :
+====================================================
+RESULT          : ALL TESTS PASSED
+====================================================
+
+or TEST FAILED.
+
+======================================================================
+23. REQUIRED VERIFICATION TESTS
+======================================================================
+
+Verify at minimum:
+
+TEST 1:
+    local BRAM Port-A write/read.
+
+TEST 2:
+    local BRAM Port-B write/read.
+
+TEST 3:
+    external Arbiter writes every one of the 16 PE memories.
+
+TEST 4:
+    external Arbiter reads every one of the 16 PE memories.
+
+TEST 5:
+    verify PE local read does NOT go through Arbiter.
+
+TEST 6:
+    verify PE local write does NOT go through Arbiter.
+
+TEST 7:
+    test every ALU operation 0x0..0xB.
+
+TEST 8:
+    test every one of the eight RC select values.
+
+TEST 9:
+    test RC fanout:
+        one source -> multiple destination inputs.
+
+TEST 10:
+    test EX.
+
+TEST 11:
+    test LW including synchronous BRAM latency.
+
+TEST 12:
+    test SW and confirm:
+        memory[ADDR] = S1
+        D1 = S1
+        D2 = S2.
+
+TEST 13:
+    test wrap-around:
+        PE row3 -> RC0 -> PE row0.
+
+TEST 14:
+    test all eight instruction phases.
+
+TEST 15:
+    test more than one 8-word frame.
+
+TEST 16:
+    compare final RTL local-memory results against C Simulator golden output.
+
+======================================================================
+24. END-TO-END EXAMPLE
+======================================================================
+
+Create at least one end-to-end mapped example.
+
+Use:
+
+    h1 = ((a + b) ^ (c - d)) & (e + f)
+
+Preferably also prepare:
+
+    h2 = ((a - b) | (c - d)) ^ (e - f)
+
+and:
+
+    h3 = ((a + b + c) & d) | (e + f + g)
+
+For h1, build a legal schedule using:
+
+    LW
+    EX
+    SW
+
+where required.
+
+Respect the architecture:
+
+    RC only connects the immediately preceding row.
+
+Use pass-through NOP operations if a value must travel to another row.
+
+Use wrap-around if required.
+
+The example must include:
+
+    example_h1.c
+    h1_program.hex
+    h1_program.lst
+    h1_mapping.txt
+    h1_data_init.txt
+    h1_golden.txt
+
+The C Simulator must run h1_program.hex and produce h1.
+
+The RTL TB must load the SAME instruction/data files and produce the SAME h1.
+
+Also directly compute the mathematical C golden value:
+
+    uint32_t h1 =
+        ((a + b) ^ (c - d)) & (e + f);
+
+Use uint32_t wraparound behavior.
+
+Compare:
+
+    mathematical golden
+    CGLA C Simulator
+    RTL
+
+All three must match.
+
+======================================================================
+25. CROSS-CHECK REQUIREMENT
+======================================================================
+
+Create one shared architecture document:
+
+    docs/isa.md
+
+It must contain:
+
+    PE 16-bit encoding
+    64-bit PE row encoding
+    64-bit RC encoding
+    ALU opcode table
+    RC source select table
+    EX semantics
+    LW semantics
+    SW semantics
+    local memory timing
+    eight-phase instruction schedule
+
+Before finishing, manually cross-check:
+
+    Compiler encoder
+    Simulator decoder
+    RTL decoder
+
+against docs/isa.md.
+
+Explicitly state in the final report that these were checked field by field.
+
+======================================================================
+26. PROJECT DIRECTORY
+======================================================================
+
+Generate this project structure:
+
+CGLA/
+|
++-- compiler/
+|   +-- cgla_isa.h
+|   +-- cgla_compiler.h
+|   +-- cgla_compiler.c
+|   +-- example_basic.c
+|   +-- example_h1.c
+|
++-- simulator/
+|   +-- cgla_simulator.h
+|   +-- cgla_simulator.c
+|   +-- main.c
+|
++-- rtl/
+|   +-- CGLA_ALU.v
+|   +-- CGLA_Local_Data_Memory.v
+|   +-- CGLA_LSU.v
+|   +-- CGLA_PE.v
+|   +-- CGLA_Row_Connection.v
+|   +-- CGLA_PE_Row.v
+|   +-- CGLA_PEA.v
+|   +-- CGLA_Instruction_Memory.v
+|   +-- CGLA_Instruction_Dispatch.v
+|   +-- CGLA_Arbiter.v
+|   +-- CGLA_FSM_CTRL.v
+|   +-- CGLA_Core.v
+|
++-- tb/
+|   +-- TB_CGLA_Local_Data_Memory.v
+|   +-- TB_CGLA_PE.v
+|   +-- TB_CGLA_Row_Connection.v
+|   +-- TB_CGLA_Core.v
+|
++-- examples/
+|   +-- h1_data_init.txt
+|   +-- h1_golden.txt
+|
++-- build/
+|
++-- docs/
+|   +-- architecture.md
+|   +-- isa.md
+|   +-- timing_model.md
+|   +-- verification.md
+|
++-- Makefile
++-- README.md
+
+Generated program artifacts may go into:
+
+    build/
+
+======================================================================
+27. MAKEFILE
+======================================================================
+
+Provide targets similar to:
+
+    make compiler
+    make program
+    make simulator
+    make csim
+    make rtl_sim
+    make test
+    make clean
+
+Use GCC for C.
+
+If Icarus Verilog is available:
+
+    iverilog -g2001
+
+must compile all Verilog sources.
+
+Also document how to add RTL and TB files to Vivado/XSim.
+
+Do not depend on proprietary libraries.
+
+======================================================================
+28. CODING STYLE
+======================================================================
+
+Use clear FPGA-engineering style.
+
+Signal suffixes:
+
+    _i input
+    _o output
+    _r register
+    _w wire
+
+Module instances:
+
+    u_Module_Name
+
+Use descriptive section comments:
+
+// ================================================================
+// Section
+// ================================================================
+
+Prefer localparam for state/opcode constants.
+
+Sequential RTL:
+
+    nonblocking <=
+
+Combinational RTL:
+
+    blocking =
+
+Avoid inferred latches.
+
+Give every combinational output a default.
+
+No unnecessary clever code.
+
+Readability is more important than minimizing lines.
+
+======================================================================
+29. BRAM SYNTHESIS REQUIREMENT
+======================================================================
+
+This requirement is especially important.
+
+The 1024 x 32 local memories must be written in a style that allows Xilinx Vivado
+to infer RAMB18/RAMB36 resources.
+
+Use:
+
+    (* ram_style = "block" *)
+
+Do not clear the storage array on reset.
+
+Do not place the complete memory array inside an async-reset branch.
+
+Do not model the memory as 1024 individual registers.
+
+Use synchronous memory access.
+
+Include a comment inside CGLA_Local_Data_Memory.v explaining why the array is not reset.
+
+The implementation should look conceptually similar to a conventional Xilinx BRAM
+inference template rather than a generic register-file implementation.
+
+======================================================================
+30. CRITICAL ARCHITECTURE ASSERTIONS
+======================================================================
+
+Before returning the final project verify all of these:
+
+[1]
+There are exactly 16 PEs.
+
+[2]
+There are exactly four RC blocks.
+
+[3]
+Each PE has its own 1024 x 32 local BRAM.
+
+[4]
+There are 16 independent local BRAM instances.
+
+[5]
+Internal PE LW/SW never uses the Arbiter.
+
+[6]
+The Arbiter accesses local BRAM only through external Port B.
+
+[7]
+PE accesses local BRAM only through local Port A.
+
+[8]
+RC0 wraps row3 -> row0.
+
+[9]
+RC source select is exactly:
+    D1,D2 of column0,
+    D1,D2 of column1,
+    D1,D2 of column2,
+    D1,D2 of column3.
+
+[10]
+PE instruction is 16 bits.
+
+[11]
+Four PE instructions = one 64-bit PE-row word.
+
+[12]
+RC instruction = 40 reserved bits + 8 x 3-bit selects.
+
+[13]
+Instruction memory = 1024 x 64.
+
+[14]
+ALU datapath = 32 bits.
+
+[15]
+Local memory address = 10-bit WORD address.
+
+[16]
+All C/RTL instruction encodings are identical.
+
+[17]
+C Simulator models registered/synchronous behavior rather than ideal zero-cycle behavior.
+
+[18]
+All RTL is Verilog-2001.
+
+[19]
+No local-memory reset loop exists.
+
+[20]
+Main TB is self-checking.
+
+If any one of these is false, fix it before presenting the project.
+
+======================================================================
+31. REQUIRED FINAL RESPONSE FROM THE CODE-GENERATING AGENT
+======================================================================
+
+First provide:
+
+    1. final architecture summary
+    2. final file tree
+    3. final ISA table
+    4. timing summary
+
+Then generate EVERY source file completely.
+
+Do not provide abbreviated code such as:
+
+    // remaining PEs similar
+    // implement other cases here
+    // TODO
+
+Those are forbidden.
+
+If response length is insufficient, stop only at a FILE BOUNDARY and state which
+file must be generated next.
+
+Never silently omit a file.
+
+After code generation:
+
+    compile C compiler
+    compile C simulator
+    compile Verilog-2001 RTL/TB if tools are available
+    fix compiler warnings/errors
+    run unit tests
+    run end-to-end test
+    report exact commands and results
+
+Final goal:
+
+    abstraction-level C program
+                 |
+                 v
+             Compiler
+                 |
+                 v
+            program.hex
+                 |
+          +------+------+
+          |             |
+          v             v
+    C Simulator      RTL CGLA
+          |             |
+          +------+------+
+                 |
+                 v
+              MATCH
+
+The project is not considered complete until:
+
+    Compiler instruction output
+    C Simulator behavior
+    RTL behavior
+    Testbench expectations
+
+all agree.
