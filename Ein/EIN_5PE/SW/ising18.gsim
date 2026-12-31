@@ -1,0 +1,371 @@
+# H Ising truong ngang, he so ngau nhien, 18 qubit. Mach 3 lop XX, Z, XY
+# 156 cong, 156 tham so, DLA n(2n-1) = 630. IP can NQ >= 32
+# Y nghia tung dong: xem dau file ising10.gsim
+n 18
+eta 0.05
+iters 200
+qubit 0 0 0
+qubit 1 0 0
+qubit 2 0 0
+qubit 3 0 0
+qubit 4 0 0
+qubit 5 0 0
+qubit 6 0 0
+qubit 7 0 0
+qubit 8 0 0
+qubit 9 0 0
+qubit 10 0 0
+qubit 11 0 0
+qubit 12 0 0
+qubit 13 0 0
+qubit 14 0 0
+qubit 15 0 0
+qubit 16 0 0
+qubit 17 0 0
+theta 0 0.4257
+theta 1 0.2356
+theta 2 -0.3919
+theta 3 0.2313
+theta 4 -0.2394
+theta 5 0.0257
+theta 6 -0.3806
+theta 7 0.4582
+theta 8 -0.4362
+theta 9 0.4187
+theta 10 -0.0943
+theta 11 -0.3105
+theta 12 0.4446
+theta 13 0.0658
+theta 14 -0.3111
+theta 15 -0.1902
+theta 16 0.1465
+theta 17 -0.0221
+theta 18 -0.0588
+theta 19 -0.2468
+theta 20 -0.1094
+theta 21 -0.4899
+theta 22 0.4932
+theta 23 -0.1282
+theta 24 0.3171
+theta 25 0.2997
+theta 26 0.0960
+theta 27 0.4765
+theta 28 0.0025
+theta 29 -0.1538
+theta 30 -0.1911
+theta 31 0.3526
+theta 32 0.3233
+theta 33 -0.4973
+theta 34 0.4413
+theta 35 0.4314
+theta 36 -0.4197
+theta 37 -0.3884
+theta 38 -0.4003
+theta 39 0.3660
+theta 40 -0.4274
+theta 41 0.4053
+theta 42 0.0149
+theta 43 -0.2523
+theta 44 -0.3161
+theta 45 -0.2780
+theta 46 -0.4545
+theta 47 0.3329
+theta 48 0.2877
+theta 49 -0.2981
+theta 50 -0.0721
+theta 51 -0.4621
+theta 52 -0.0402
+theta 53 -0.0154
+theta 54 -0.1640
+theta 55 0.3617
+theta 56 -0.1569
+theta 57 -0.4513
+theta 58 0.1184
+theta 59 0.2149
+theta 60 -0.1261
+theta 61 0.3116
+theta 62 0.4299
+theta 63 -0.4980
+theta 64 -0.0054
+theta 65 0.1831
+theta 66 -0.1546
+theta 67 0.0258
+theta 68 -0.3352
+theta 69 0.3235
+theta 70 0.0855
+theta 71 0.3452
+theta 72 -0.1015
+theta 73 -0.2697
+theta 74 -0.2999
+theta 75 -0.0483
+theta 76 -0.3816
+theta 77 -0.3651
+theta 78 -0.3920
+theta 79 0.3332
+theta 80 -0.4663
+theta 81 0.2890
+theta 82 -0.4007
+theta 83 -0.0833
+theta 84 -0.4301
+theta 85 0.0202
+theta 86 -0.2506
+theta 87 -0.0615
+theta 88 -0.0017
+theta 89 0.1831
+theta 90 -0.2339
+theta 91 -0.1975
+theta 92 0.2173
+theta 93 0.1388
+theta 94 0.4988
+theta 95 -0.0298
+theta 96 0.1108
+theta 97 0.4792
+theta 98 0.4336
+theta 99 0.1297
+theta 100 -0.4933
+theta 101 0.0409
+theta 102 -0.0505
+theta 103 -0.2003
+theta 104 0.0129
+theta 105 -0.3663
+theta 106 0.2466
+theta 107 0.0829
+theta 108 0.3604
+theta 109 -0.4218
+theta 110 0.4567
+theta 111 -0.1801
+theta 112 -0.4083
+theta 113 0.4277
+theta 114 -0.0260
+theta 115 -0.4180
+theta 116 -0.0307
+theta 117 0.0365
+theta 118 0.0105
+theta 119 -0.4353
+theta 120 -0.4813
+theta 121 0.0071
+theta 122 -0.3570
+theta 123 -0.3243
+theta 124 -0.1958
+theta 125 0.1570
+theta 126 0.0357
+theta 127 0.3318
+theta 128 -0.4365
+theta 129 0.3724
+theta 130 -0.4801
+theta 131 -0.3163
+theta 132 -0.3938
+theta 133 -0.4172
+theta 134 0.2571
+theta 135 -0.3005
+theta 136 0.1522
+theta 137 0.3127
+theta 138 0.1167
+theta 139 -0.2725
+theta 140 0.0642
+theta 141 -0.1791
+theta 142 0.3861
+theta 143 -0.4260
+theta 144 0.1387
+theta 145 0.1280
+theta 146 -0.0305
+theta 147 -0.0379
+theta 148 0.2368
+theta 149 -0.3744
+theta 150 0.4992
+theta 151 0.0658
+theta 152 -0.3409
+theta 153 -0.3359
+theta 154 0.4565
+theta 155 0.2552
+gate 0 1 XX 0
+gate 1 1 XX 1
+gate 2 1 XX 2
+gate 3 1 XX 3
+gate 4 1 XX 4
+gate 5 1 XX 5
+gate 6 1 XX 6
+gate 7 1 XX 7
+gate 8 1 XX 8
+gate 9 1 XX 9
+gate 10 1 XX 10
+gate 11 1 XX 11
+gate 12 1 XX 12
+gate 13 1 XX 13
+gate 14 1 XX 14
+gate 15 1 XX 15
+gate 16 1 XX 16
+gate 17 1 Z 0
+gate 18 1 Z 1
+gate 19 1 Z 2
+gate 20 1 Z 3
+gate 21 1 Z 4
+gate 22 1 Z 5
+gate 23 1 Z 6
+gate 24 1 Z 7
+gate 25 1 Z 8
+gate 26 1 Z 9
+gate 27 1 Z 10
+gate 28 1 Z 11
+gate 29 1 Z 12
+gate 30 1 Z 13
+gate 31 1 Z 14
+gate 32 1 Z 15
+gate 33 1 Z 16
+gate 34 1 Z 17
+gate 35 1 XY 0
+gate 36 1 XY 1
+gate 37 1 XY 2
+gate 38 1 XY 3
+gate 39 1 XY 4
+gate 40 1 XY 5
+gate 41 1 XY 6
+gate 42 1 XY 7
+gate 43 1 XY 8
+gate 44 1 XY 9
+gate 45 1 XY 10
+gate 46 1 XY 11
+gate 47 1 XY 12
+gate 48 1 XY 13
+gate 49 1 XY 14
+gate 50 1 XY 15
+gate 51 1 XY 16
+gate 52 1 XX 0
+gate 53 1 XX 1
+gate 54 1 XX 2
+gate 55 1 XX 3
+gate 56 1 XX 4
+gate 57 1 XX 5
+gate 58 1 XX 6
+gate 59 1 XX 7
+gate 60 1 XX 8
+gate 61 1 XX 9
+gate 62 1 XX 10
+gate 63 1 XX 11
+gate 64 1 XX 12
+gate 65 1 XX 13
+gate 66 1 XX 14
+gate 67 1 XX 15
+gate 68 1 XX 16
+gate 69 1 Z 0
+gate 70 1 Z 1
+gate 71 1 Z 2
+gate 72 1 Z 3
+gate 73 1 Z 4
+gate 74 1 Z 5
+gate 75 1 Z 6
+gate 76 1 Z 7
+gate 77 1 Z 8
+gate 78 1 Z 9
+gate 79 1 Z 10
+gate 80 1 Z 11
+gate 81 1 Z 12
+gate 82 1 Z 13
+gate 83 1 Z 14
+gate 84 1 Z 15
+gate 85 1 Z 16
+gate 86 1 Z 17
+gate 87 1 XY 0
+gate 88 1 XY 1
+gate 89 1 XY 2
+gate 90 1 XY 3
+gate 91 1 XY 4
+gate 92 1 XY 5
+gate 93 1 XY 6
+gate 94 1 XY 7
+gate 95 1 XY 8
+gate 96 1 XY 9
+gate 97 1 XY 10
+gate 98 1 XY 11
+gate 99 1 XY 12
+gate 100 1 XY 13
+gate 101 1 XY 14
+gate 102 1 XY 15
+gate 103 1 XY 16
+gate 104 1 XX 0
+gate 105 1 XX 1
+gate 106 1 XX 2
+gate 107 1 XX 3
+gate 108 1 XX 4
+gate 109 1 XX 5
+gate 110 1 XX 6
+gate 111 1 XX 7
+gate 112 1 XX 8
+gate 113 1 XX 9
+gate 114 1 XX 10
+gate 115 1 XX 11
+gate 116 1 XX 12
+gate 117 1 XX 13
+gate 118 1 XX 14
+gate 119 1 XX 15
+gate 120 1 XX 16
+gate 121 1 Z 0
+gate 122 1 Z 1
+gate 123 1 Z 2
+gate 124 1 Z 3
+gate 125 1 Z 4
+gate 126 1 Z 5
+gate 127 1 Z 6
+gate 128 1 Z 7
+gate 129 1 Z 8
+gate 130 1 Z 9
+gate 131 1 Z 10
+gate 132 1 Z 11
+gate 133 1 Z 12
+gate 134 1 Z 13
+gate 135 1 Z 14
+gate 136 1 Z 15
+gate 137 1 Z 16
+gate 138 1 Z 17
+gate 139 1 XY 0
+gate 140 1 XY 1
+gate 141 1 XY 2
+gate 142 1 XY 3
+gate 143 1 XY 4
+gate 144 1 XY 5
+gate 145 1 XY 6
+gate 146 1 XY 7
+gate 147 1 XY 8
+gate 148 1 XY 9
+gate 149 1 XY 10
+gate 150 1 XY 11
+gate 151 1 XY 12
+gate 152 1 XY 13
+gate 153 1 XY 14
+gate 154 1 XY 15
+gate 155 1 XY 16
+ham 0.4437 XX 0
+ham -0.2151 XX 1
+ham -0.5307 XX 2
+ham 0.0893 XX 3
+ham 0.3548 XX 4
+ham 0.8644 XX 5
+ham -0.6895 XX 6
+ham -0.7485 XX 7
+ham 0.7845 XX 8
+ham -0.4295 XX 9
+ham -0.2834 XX 10
+ham 0.1444 XX 11
+ham -0.0783 XX 12
+ham 0.1214 XX 13
+ham 0.1018 XX 14
+ham -0.1870 XX 15
+ham -0.3607 XX 16
+ham 0.4745 Z 0
+ham -0.5632 Z 1
+ham 0.4023 Z 2
+ham -0.7927 Z 3
+ham 0.7886 Z 4
+ham -0.7611 Z 5
+ham 0.2794 Z 6
+ham -0.8391 Z 7
+ham 0.3814 Z 8
+ham -0.8050 Z 9
+ham -0.8442 Z 10
+ham 0.1017 Z 11
+ham 0.9965 Z 12
+ham -0.3971 Z 13
+ham -0.1523 Z 14
+ham 0.1774 Z 15
+ham -0.6358 Z 16
+ham 0.9994 Z 17
